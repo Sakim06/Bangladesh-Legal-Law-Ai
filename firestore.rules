@@ -1,0 +1,884 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Global Hardened Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'ss6170025@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isEmailVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function isApprovedLawyer() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'lawyer';
+    }
+
+    function isLawyerOrAdmin() {
+      return isAdmin() || isApprovedLawyer();
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Entity Validators
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'occupation', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isStringBounded(data.email, 3, 254)
+        && (!('displayName' in data) || isStringBounded(data.displayName, 1, 120))
+        && (!('occupation' in data) || isStringBounded(data.occupation, 0, 100))
+        && data.role in ['user', 'worker', 'lawyer', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFaq(data) {
+      return data.keys().hasAll(['category', 'questionEn', 'questionBn', 'answerEn', 'answerBn', 'legalReference', 'published', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['category', 'questionEn', 'questionBn', 'answerEn', 'answerBn', 'legalReference', 'published', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.category in [
+          'Employment & Contracts',
+          'Wages & Overtime',
+          'Leave & Holidays',
+          'Maternity & Welfare',
+          'Termination & Gratuity',
+          'Workplace Safety'
+        ]
+        && isStringBounded(data.questionEn, 5, 400)
+        && isStringBounded(data.questionBn, 2, 400)
+        && isStringBounded(data.answerEn, 10, 3000)
+        && isStringBounded(data.answerBn, 5, 3000)
+        && isStringBounded(data.legalReference, 3, 240)
+        && data.published is bool
+        && data.isDemo is bool
+        && isStringBounded(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalDocument(data) {
+      return data.keys().hasAll([
+          'actName', 'fileName', 'fileSizeBytes', 'mimeType',
+          'pageCount', 'extractedText', 'sourceLanguage', 'detectedSectionCount',
+          'verificationStatus', 'uploadedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actName', 'documentType', 'fileName', 'fileSizeBytes', 'mimeType',
+          'storageMode', 'fileSha256', 'storagePath', 'downloadUrl',
+          'pageCount', 'extractedText', 'sourceLanguage',
+          'detectedSectionCount', 'pageExtractions', 'verificationStatus',
+          'uploadedBy', 'verifiedBy', 'createdAt', 'updatedAt',
+          'auditTrail', 'pageStorageMode', 'persistedPageCount'
+        ])
+        && isStringBounded(data.actName, 2, 200)
+        && (!('documentType' in data) || data.documentType in ['Act', 'Rules', 'Amendment'])
+        && isStringBounded(data.fileName, 1, 240)
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes > 0
+        && data.fileSizeBytes <= 15728640
+        && data.mimeType == 'application/pdf'
+        && (!('storageMode' in data) || data.storageMode in ['firestore_only'])
+        && (!('fileSha256' in data) || (data.fileSha256 is string && data.fileSha256.size() == 64))
+        && (!('storagePath' in data) || isStringBounded(data.storagePath, 5, 500))
+        && (!('downloadUrl' in data) || isStringBounded(data.downloadUrl, 1, 2000))
+        && (!('pageStorageMode' in data) || data.pageStorageMode in ['inline_preview', 'subcollection_pages'])
+        && (!('persistedPageCount' in data) || (data.persistedPageCount is number && data.persistedPageCount >= 0 && data.persistedPageCount <= 2000))
+        && data.pageCount is number
+        && data.pageCount >= 1
+        && data.pageCount <= 2000
+        && data.extractedText is string
+        && data.extractedText.size() <= 400000
+        && data.sourceLanguage in ['en', 'bn', 'bilingual']
+        && data.detectedSectionCount is number
+        && data.detectedSectionCount >= 0
+        && data.detectedSectionCount <= 500
+        && (!('pageExtractions' in data) || (
+          data.pageExtractions is list
+          && data.pageExtractions.size() <= 500
+          && (
+            data.pageExtractions.size() == 0 || (
+              data.pageExtractions[0] is map
+              && data.pageExtractions[0].keys().hasAll(['pageNumber', 'extractionMethod'])
+              && data.pageExtractions[0].keys().hasOnly([
+                'pageNumber', 'extractionMethod', 'ocrConfidence', 'rawOcrConfidence',
+                'ocrMode', 'dpi', 'hadCorruptedNativeText', 'uncertain',
+                'suspiciousFlagCount', 'uncertainReason', 'completenessWarning',
+                'textCoverageRatio', 'verificationStatus', 'reviewedBy', 'reviewedAt',
+                'originalOcrText', 'editedText', 'visualVerificationState',
+                'reviewNotes', 'isMandatoryReview'
+              ])
+              && data.pageExtractions[0].pageNumber is number
+              && data.pageExtractions[0].extractionMethod in ['Native PDF Text', 'OCR', 'Manual Correction']
+              && (!('ocrConfidence' in data.pageExtractions[0]) || (data.pageExtractions[0].ocrConfidence is number && data.pageExtractions[0].ocrConfidence >= 0 && data.pageExtractions[0].ocrConfidence <= 100))
+              && (!('rawOcrConfidence' in data.pageExtractions[0]) || (data.pageExtractions[0].rawOcrConfidence is number && data.pageExtractions[0].rawOcrConfidence >= 0 && data.pageExtractions[0].rawOcrConfidence <= 100))
+              && (!('ocrMode' in data.pageExtractions[0]) || data.pageExtractions[0].ocrMode in ['ben_first', 'ben_eng', 'table_aware'])
+              && (!('dpi' in data.pageExtractions[0]) || (data.pageExtractions[0].dpi is number && data.pageExtractions[0].dpi >= 72 && data.pageExtractions[0].dpi <= 600))
+              && (!('suspiciousFlagCount' in data.pageExtractions[0]) || (data.pageExtractions[0].suspiciousFlagCount is number && data.pageExtractions[0].suspiciousFlagCount >= 0 && data.pageExtractions[0].suspiciousFlagCount <= 50))
+              && (!('uncertainReason' in data.pageExtractions[0]) || isStringBounded(data.pageExtractions[0].uncertainReason, 0, 300))
+              && (!('completenessWarning' in data.pageExtractions[0]) || isStringBounded(data.pageExtractions[0].completenessWarning, 0, 500))
+              && (!('verificationStatus' in data.pageExtractions[0]) || data.pageExtractions[0].verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published'])
+              && (!('visualVerificationState' in data.pageExtractions[0]) || data.pageExtractions[0].visualVerificationState in ['directly_compared', 'persisted_metadata_only', 'not_visually_reviewed'])
+            )
+          )
+        ))
+        && (!('auditTrail' in data) || (data.auditTrail is list && data.auditTrail.size() <= 500))
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published']
+        && isValidId(data.uploadedBy)
+        && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalDocumentPage(data) {
+      return data.keys().hasAll([
+          'documentId', 'pageNumber', 'text', 'extractionMethod',
+          'verificationStatus', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'documentId', 'pageNumber', 'text', 'extractionMethod',
+          'ocrConfidence', 'rawOcrConfidence', 'ocrMode', 'dpi',
+          'hadCorruptedNativeText', 'uncertain', 'suspiciousFlagCount',
+          'uncertainReason', 'completenessWarning', 'textCoverageRatio',
+          'verificationStatus', 'reviewedBy', 'reviewedAt',
+          'originalOcrText', 'editedText', 'visualVerificationState',
+          'reviewNotes', 'isMandatoryReview', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.documentId)
+        && data.pageNumber is number
+        && data.pageNumber >= 1
+        && data.pageNumber <= 2000
+        && data.text is string
+        && data.text.size() <= 50000
+        && data.extractionMethod in ['Native PDF Text', 'OCR', 'Manual Correction']
+        && (!('ocrConfidence' in data) || (data.ocrConfidence is number && data.ocrConfidence >= 0 && data.ocrConfidence <= 100))
+        && (!('rawOcrConfidence' in data) || (data.rawOcrConfidence is number && data.rawOcrConfidence >= 0 && data.rawOcrConfidence <= 100))
+        && (!('ocrMode' in data) || data.ocrMode in ['ben_first', 'ben_eng', 'table_aware'])
+        && (!('dpi' in data) || (data.dpi is number && data.dpi >= 72 && data.dpi <= 600))
+        && (!('hadCorruptedNativeText' in data) || data.hadCorruptedNativeText is bool)
+        && (!('uncertain' in data) || data.uncertain is bool)
+        && (!('suspiciousFlagCount' in data) || (data.suspiciousFlagCount is number && data.suspiciousFlagCount >= 0 && data.suspiciousFlagCount <= 50))
+        && (!('uncertainReason' in data) || isStringBounded(data.uncertainReason, 0, 300))
+        && (!('completenessWarning' in data) || isStringBounded(data.completenessWarning, 0, 500))
+        && (!('textCoverageRatio' in data) || data.textCoverageRatio is number)
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published']
+        && (!('reviewedBy' in data) || isStringBounded(data.reviewedBy, 0, 128))
+        && (!('reviewedAt' in data) || isStringBounded(data.reviewedAt, 0, 60))
+        && (!('originalOcrText' in data) || (data.originalOcrText is string && data.originalOcrText.size() <= 50000))
+        && (!('editedText' in data) || (data.editedText is string && data.editedText.size() <= 50000))
+        && (!('visualVerificationState' in data) || data.visualVerificationState in ['directly_compared', 'persisted_metadata_only', 'not_visually_reviewed'])
+        && (!('reviewNotes' in data) || isStringBounded(data.reviewNotes, 0, 2000))
+        && (!('isMandatoryReview' in data) || data.isMandatoryReview is bool)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRuleCandidate(data) {
+      return data.keys().hasAll([
+          'id', 'documentId', 'type', 'ruleNumberRaw', 'ruleNumberNormalized',
+          'ordinal', 'heading', 'text', 'chapterNumber', 'chapterTitle',
+          'pageStart', 'pageEnd', 'sourcePageNumbers', 'warnings',
+          'numberConfidence', 'status', 'documentType', 'documentTitle',
+          'contentHash', 'sourcePageHashes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'documentId', 'type', 'ruleNumberRaw', 'ruleNumberNormalized',
+          'ordinal', 'heading', 'text', 'targetRule', 'chapterNumber', 'chapterTitle',
+          'pageStart', 'pageEnd', 'sourcePageNumbers', 'warnings',
+          'numberConfidence', 'status', 'documentType', 'documentTitle',
+          'contentHash', 'sourcePageHashes', 'createdBy', 'createdAt', 'updatedAt',
+          'verifiedBy', 'verifiedAt', 'verificationAttestations',
+          'revertedAt', 'revertReason'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.documentId)
+        && data.type in ['rule', 'amendment_instruction']
+        && isStringBounded(data.ruleNumberRaw, 1, 64)
+        && isStringBounded(data.ruleNumberNormalized, 1, 64)
+        && data.ordinal is number
+        && data.ordinal >= 1
+        && data.ordinal <= 500
+        && isStringBounded(data.heading, 1, 300)
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 400000
+        && (!('targetRule' in data) || isStringBounded(data.targetRule, 1, 120))
+        && isStringBounded(data.chapterNumber, 1, 120)
+        && isStringBounded(data.chapterTitle, 1, 200)
+        && data.pageStart is number
+        && data.pageStart >= 1
+        && data.pageStart <= 2000
+        && data.pageEnd is number
+        && data.pageEnd >= data.pageStart
+        && data.pageEnd <= 2000
+        && data.sourcePageNumbers is list
+        && data.sourcePageNumbers.size() >= 1
+        && data.sourcePageNumbers.size() <= 100
+        && data.sourcePageNumbers[0] is number
+        && data.warnings is list
+        && data.warnings.size() <= 20
+        && (data.warnings.size() == 0 || isStringBounded(data.warnings[0], 0, 300))
+        && data.numberConfidence in ['high', 'medium', 'low']
+        && data.status in ['Pending Verification', 'Verified']
+        && data.documentType in ['Rules', 'Amendment']
+        && isStringBounded(data.documentTitle, 2, 200)
+        && data.contentHash is string
+        && data.contentHash.size() == 64
+        && data.sourcePageHashes is map
+        && data.sourcePageHashes.size() >= 1
+        && data.sourcePageHashes.size() <= 100
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('verifiedBy' in data) || isValidId(data.verifiedBy))
+        && (!('verifiedAt' in data) || isStringBounded(data.verifiedAt, 1, 60))
+        && (!('verificationAttestations' in data) || (
+          data.verificationAttestations is list
+          && data.verificationAttestations.size() <= 10
+          && (data.verificationAttestations.size() == 0 || isStringBounded(data.verificationAttestations[0], 1, 200))
+        ))
+        && (!('revertedAt' in data) || isStringBounded(data.revertedAt, 1, 60))
+        && (!('revertReason' in data) || isStringBounded(data.revertReason, 1, 500))
+        && (
+          data.status != 'Verified' || (
+            'verifiedBy' in data
+            && 'verifiedAt' in data
+            && 'verificationAttestations' in data
+            && data.verificationAttestations.size() >= 4
+          )
+        );
+    }
+
+    function isValidLabourSection(data) {
+      return data.keys().hasAll([
+          'chapterId', 'chapterNumber', 'chapterTitleEn', 'chapterTitleBn',
+          'chapterSummaryEn', 'chapterSummaryBn', 'sectionNumber', 'titleEn',
+          'titleBn', 'bodyEn', 'bodyBn', 'keywords', 'status', 'isDemo',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'actName', 'chapterId', 'chapterNumber', 'chapterTitle',
+          'chapterTitleEn', 'chapterTitleBn', 'chapterSummaryEn',
+          'chapterSummaryBn', 'sectionNumber', 'sectionTitle', 'titleEn',
+          'titleBn', 'contentEnglish', 'contentBangla', 'bodyEn', 'bodyBn',
+          'keywords', 'sourceDocumentId', 'sourcePage', 'verificationStatus',
+          'status', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && (!('actName' in data) || isStringBounded(data.actName, 2, 200))
+        && isValidId(data.chapterId)
+        && isStringBounded(data.chapterNumber, 1, 64)
+        && (!('chapterTitle' in data) || isStringBounded(data.chapterTitle, 1, 200))
+        && isStringBounded(data.chapterTitleEn, 1, 200)
+        && isStringBounded(data.chapterTitleBn, 1, 200)
+        && isStringBounded(data.chapterSummaryEn, 1, 600)
+        && isStringBounded(data.chapterSummaryBn, 1, 600)
+        && isStringBounded(data.sectionNumber, 1, 64)
+        && (!('sectionTitle' in data) || isStringBounded(data.sectionTitle, 1, 300))
+        && isStringBounded(data.titleEn, 1, 300)
+        && isStringBounded(data.titleBn, 1, 300)
+        && data.bodyEn is string
+        && data.bodyEn.size() <= 16000
+        && data.bodyBn is string
+        && data.bodyBn.size() <= 16000
+        && (data.bodyEn.size() >= 5 || data.bodyBn.size() >= 5)
+        && (!('contentEnglish' in data) || (data.contentEnglish is string && data.contentEnglish.size() <= 16000))
+        && (!('contentBangla' in data) || (data.contentBangla is string && data.contentBangla.size() <= 16000))
+        && data.keywords is list
+        && data.keywords.size() <= 20
+        && (data.keywords.size() == 0 || data.keywords[0] is string)
+        && (!('sourceDocumentId' in data) || isValidId(data.sourceDocumentId))
+        && (!('sourcePage' in data) || (data.sourcePage is number && data.sourcePage >= 1 && data.sourcePage <= 2000))
+        && (!('verificationStatus' in data) || data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published'])
+        && data.status in ['published', 'verified', 'demonstration', 'draft']
+        && data.isDemo is bool
+        && isStringBounded(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLegalChunk(data) {
+      return data.keys().hasAll(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'verificationStatus', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sectionId', 'chapterNumber', 'sectionNumber', 'language', 'content', 'verificationStatus', 'embeddingStatus', 'isDemo', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.sectionId)
+        && isStringBounded(data.chapterNumber, 1, 64)
+        && isStringBounded(data.sectionNumber, 1, 64)
+        && data.language in ['en', 'bn']
+        && isStringBounded(data.content, 5, 4000)
+        && data.verificationStatus in ['Uploaded', 'Text Extracted', 'Pending Verification', 'Verified', 'Published', 'Rejected']
+        && data.embeddingStatus in ['pending_vector_index', 'indexed']
+        && data.isDemo is bool
+        && (data.verificationStatus != 'Published' || data.isDemo == false)
+        && isStringBounded(data.createdBy, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiConversation(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'language', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'language', 'messageCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isStringBounded(data.title, 1, 140)
+        && data.language in ['en', 'bn', 'banglish']
+        && data.messageCount is number
+        && data.messageCount >= 0
+        && data.messageCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiMessage(data) {
+      return data.keys().hasAll(['ownerId', 'conversationId', 'role', 'language', 'text', 'sequence', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'conversationId', 'role', 'language', 'text', 'structuredJson', 'disclaimer', 'sequence', 'createdAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.conversationId)
+        && data.role in ['user', 'assistant']
+        && data.language in ['en', 'bn', 'banglish']
+        && isStringBounded(data.text, 1, 12000)
+        && (!('structuredJson' in data) || isStringBounded(data.structuredJson, 2, 32000))
+        && (!('disclaimer' in data) || isStringBounded(data.disclaimer, 5, 1200))
+        && data.sequence is number
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJourneyActivity(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'type', 'isGoal',
+          'date', 'priority', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'type', 'isGoal',
+          'date', 'time', 'locationName', 'locationAddress',
+          'visitPurpose', 'instructions', 'priority', 'status',
+          'reminderOffset', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.title, 1, 200)
+        && isStringBounded(data.description, 0, 2000)
+        && data.type in ['hearing', 'office_visit', 'meeting', 'submission', 'follow_up', 'deadline', 'other']
+        && data.isGoal is bool
+        && data.date is string
+        && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('time' in data) || (data.time is string && data.time.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && (!('locationName' in data) || isStringBounded(data.locationName, 1, 200))
+        && (!('locationAddress' in data) || isStringBounded(data.locationAddress, 1, 400))
+        && (!('visitPurpose' in data) || isStringBounded(data.visitPurpose, 1, 300))
+        && (!('instructions' in data) || isStringBounded(data.instructions, 1, 2000))
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['planned', 'in_progress', 'done', 'missed', 'cancelled']
+        && (!('reminderOffset' in data) || data.reminderOffset in ['atTime', '1h', '1d', '2d'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJourneyPlace(data) {
+      return data.keys().hasAll(['name', 'type', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'type', 'address', 'instructions', 'notes',
+          'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.name, 1, 200)
+        && data.type in ['court', 'labour_office', 'government_office', 'legal_aid', 'police_station', 'other']
+        && (!('address' in data) || isStringBounded(data.address, 1, 400))
+        && (!('instructions' in data) || isStringBounded(data.instructions, 1, 2000))
+        && (!('notes' in data) || isStringBounded(data.notes, 1, 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJourneyVisit(data) {
+      return data.keys().hasAll([
+          'placeName', 'visitDate', 'documentsSubmitted', 'documentsReceived',
+          'outcome', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'placeId', 'placeName', 'activityId', 'visitDate', 'visitTime',
+          'personId', 'personMet', 'personRole', 'purpose', 'discussion',
+          'documentsSubmitted', 'documentsReceived', 'nextAction',
+          'outcome', 'createdAt', 'updatedAt'
+        ])
+        && (!('placeId' in data) || isValidId(data.placeId))
+        && isStringBounded(data.placeName, 1, 200)
+        && (!('activityId' in data) || isValidId(data.activityId))
+        && data.visitDate is string
+        && data.visitDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('visitTime' in data) || (data.visitTime is string && data.visitTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$')))
+        && (!('personId' in data) || isValidId(data.personId))
+        && (!('personMet' in data) || isStringBounded(data.personMet, 1, 200))
+        && (!('personRole' in data) || isStringBounded(data.personRole, 1, 200))
+        && (!('purpose' in data) || isStringBounded(data.purpose, 1, 300))
+        && (!('discussion' in data) || isStringBounded(data.discussion, 1, 3000))
+        && data.documentsSubmitted is list
+        && data.documentsSubmitted.size() <= 20
+        && (data.documentsSubmitted.size() == 0 || isStringBounded(data.documentsSubmitted[0], 1, 200))
+        && data.documentsReceived is list
+        && data.documentsReceived.size() <= 20
+        && (data.documentsReceived.size() == 0 || isStringBounded(data.documentsReceived[0], 1, 200))
+        && (!('nextAction' in data) || isStringBounded(data.nextAction, 1, 1000))
+        && data.outcome in ['completed', 'partial', 'rescheduled', 'not_met']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJourneyPerson(data) {
+      return data.keys().hasAll(['name', 'relation', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'role', 'relation', 'placeId', 'placeName',
+          'phone', 'email', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isStringBounded(data.name, 1, 200)
+        && (!('role' in data) || isStringBounded(data.role, 1, 200))
+        && data.relation in ['official', 'lawyer', 'employer_side', 'colleague', 'legal_aid', 'other']
+        && (!('placeId' in data) || isValidId(data.placeId))
+        && (!('placeName' in data) || isStringBounded(data.placeName, 1, 200))
+        && (!('phone' in data) || isStringBounded(data.phone, 1, 40))
+        && (!('email' in data) || isStringBounded(data.email, 1, 200))
+        && (!('notes' in data) || isStringBounded(data.notes, 1, 2000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLetterVerification(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'complaintType', 'outputLanguage',
+          'originalLetter', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'complaintType', 'outputLanguage',
+          'requesterName', 'workplaceName', 'designation',
+          'originalLetter', 'verifiedLetter', 'reviewComments',
+          'status', 'reviewedBy', 'createdAt', 'updatedAt', 'verifiedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isStringBounded(data.title, 3, 200)
+        && isStringBounded(data.complaintType, 2, 120)
+        && data.outputLanguage in ['en', 'bn']
+        && (!('requesterName' in data) || isStringBounded(data.requesterName, 1, 200))
+        && (!('workplaceName' in data) || isStringBounded(data.workplaceName, 1, 200))
+        && (!('designation' in data) || isStringBounded(data.designation, 1, 120))
+        && isStringBounded(data.originalLetter, 20, 30000)
+        && (!('verifiedLetter' in data) || isStringBounded(data.verifiedLetter, 20, 30000))
+        && (!('reviewComments' in data) || isStringBounded(data.reviewComments, 0, 2000))
+        && data.status in ['Pending', 'Verified']
+        && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('verifiedAt' in data) || data.verifiedAt is timestamp);
+    }
+
+    // 1. users collection (PII isolated, no self role escalation)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'user' || isBootstrappedAdmin());
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'occupation', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // 1b. Personal Legal Journey activities subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyActivities/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyActivity(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyActivity(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+    }
+
+    // 1c. Personal Legal Journey places subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyPlaces/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPlace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPlace(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+    }
+
+    // 1d. Personal Legal Journey visit history subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyVisits/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyVisit(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyVisit(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+    }
+
+    // 1e. Personal Legal Journey people/contacts subcollection (Strictly owner-only, NO admin access)
+    match /users/{uid}/journeyPeople/{id} {
+      allow get: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+      allow list: if isSignedIn() && request.auth.uid == uid && isValidId(uid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPerson(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidId(uid)
+        && isValidId(id)
+        && isValidJourneyPerson(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid == uid && isValidId(uid) && isValidId(id);
+    }
+
+    // 2. faqs collection (Public read for published, Admin write)
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(faqId)
+        && isValidFaq(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(faqId)
+        && isValidFaq(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(faqId) && isAdmin();
+    }
+
+    // 3. legal_documents collection (Admin-only PDF source metadata & extracted text)
+    match /legal_documents/{documentId} {
+      allow get: if isSignedIn() && isValidId(documentId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(documentId)
+        && isValidLegalDocument(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(documentId)
+        && isValidLegalDocument(incoming())
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(documentId) && isAdmin();
+
+      // 3b. Page-level extracted text & verification subcollection (solves 400k char & 1 MiB document limits)
+      match /pages/{pageId} {
+        allow get: if isSignedIn() && isValidId(documentId) && isValidId(pageId) && isAdmin();
+        allow list: if isSignedIn() && isValidId(documentId) && isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(pageId)
+          && isValidLegalDocumentPage(incoming())
+          && incoming().documentId == documentId
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow update: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(pageId)
+          && isValidLegalDocumentPage(incoming())
+          && incoming().documentId == existing().documentId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && exists(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow delete: if isSignedIn() && isValidId(documentId) && isValidId(pageId) && isAdmin();
+      }
+
+      // 3c. Admin-only staged Rules & Amendment verification candidates (isolated from public & AI Assistant)
+      match /rule_candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(documentId) && isValidId(candidateId) && isAdmin();
+        allow list: if isSignedIn() && isValidId(documentId) && isAdmin();
+        allow create: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isValidRuleCandidate(incoming())
+          && incoming().id == candidateId
+          && incoming().documentId == documentId
+          && incoming().status == 'Pending Verification'
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && existsAfter(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow update: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isValidRuleCandidate(incoming())
+          && incoming().id == existing().id
+          && incoming().documentId == existing().documentId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().status != 'Verified' ||
+            incoming().verifiedBy == request.auth.uid
+          )
+          && isAdmin()
+          && exists(/databases/$(database)/documents/legal_documents/$(documentId));
+        allow delete: if isSignedIn()
+          && isValidId(documentId)
+          && isValidId(candidateId)
+          && isAdmin()
+          && (
+            existing().status == 'Pending Verification' ||
+            !exists(/databases/$(database)/documents/legal_documents/$(documentId))
+          );
+      }
+    }
+
+    // 4. labour_sections collection (Public read ONLY when Published or legacy verified/demonstration, Admin write)
+    match /labour_sections/{sectionId} {
+      allow get: if isValidId(sectionId) && (
+        existing().verificationStatus == 'Published' ||
+        (!('verificationStatus' in existing()) && existing().status in ['verified', 'demonstration']) ||
+        isAdmin()
+      );
+      allow list: if (
+        existing().verificationStatus == 'Published' ||
+        (!('verificationStatus' in existing()) && existing().status in ['verified', 'demonstration']) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(sectionId)
+        && isValidLabourSection(incoming())
+        && (!('verificationStatus' in incoming()) || incoming().verificationStatus != 'Published' || incoming().isDemo == false)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(sectionId)
+        && isValidLabourSection(incoming())
+        && (!('verificationStatus' in incoming()) || incoming().verificationStatus != 'Published' || incoming().isDemo == false)
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(sectionId) && isAdmin();
+    }
+
+    // 5. legal_chunks collection (Authenticated users read ONLY Published non-demo chunks verified against parent section; Admin full review/write)
+    match /legal_chunks/{chunkId} {
+      allow get: if isSignedIn() && isValidId(chunkId) && (
+        (
+          existing().verificationStatus == 'Published' &&
+          existing().isDemo == false &&
+          get(/databases/$(database)/documents/labour_sections/$(existing().sectionId)).data.verificationStatus == 'Published' &&
+          get(/databases/$(database)/documents/labour_sections/$(existing().sectionId)).data.isDemo == false
+        ) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().verificationStatus == 'Published' ||
+        isAdmin()
+      );
+      allow create: if isSignedIn()
+        && isValidId(chunkId)
+        && isValidLegalChunk(incoming())
+        && existsAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId))
+        && (
+          incoming().verificationStatus != 'Published' || (
+            incoming().isDemo == false &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.verificationStatus == 'Published' &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.isDemo == false
+          )
+        )
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(chunkId)
+        && isValidLegalChunk(incoming())
+        && existsAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId))
+        && (
+          incoming().verificationStatus != 'Published' || (
+            incoming().isDemo == false &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.verificationStatus == 'Published' &&
+            getAfter(/databases/$(database)/documents/labour_sections/$(incoming().sectionId)).data.isDemo == false
+          )
+        )
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(chunkId) && isAdmin();
+    }
+
+    // 6. ai_conversations collection (Strictly owner-isolated, user can read/create/update/delete own threads)
+    match /ai_conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && (resource == null || isOwner(resource.data.ownerId));
+      allow list: if isSignedIn() && isOwner(existing().ownerId);
+      allow create: if isSignedIn()
+        && isValidId(conversationId)
+        && isValidAiConversation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(conversationId)
+        && isOwner(existing().ownerId)
+        && isValidAiConversation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(conversationId) && isOwner(existing().ownerId);
+    }
+
+    // 7. ai_messages collection (Strictly owner-isolated, immutable turns, user can delete)
+    match /ai_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (resource == null || isOwner(resource.data.ownerId));
+      allow list: if isSignedIn() && isOwner(existing().ownerId);
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && isValidAiMessage(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(messageId) && isOwner(existing().ownerId);
+    }
+
+    // 8. letter_verifications collection (Owner submits/reads own; approved lawyers & admins read queue and verify)
+    match /letter_verifications/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && (resource == null || isOwner(resource.data.ownerId) || isLawyerOrAdmin());
+      allow list: if isSignedIn()
+        && (isOwner(existing().ownerId) || isLawyerOrAdmin());
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidLetterVerification(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'Pending'
+        && !('verifiedLetter' in incoming())
+        && !('reviewComments' in incoming())
+        && !('reviewedBy' in incoming())
+        && !('verifiedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isLawyerOrAdmin()
+        && isValidLetterVerification(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().title == existing().title
+        && incoming().complaintType == existing().complaintType
+        && incoming().outputLanguage == existing().outputLanguage
+        && incoming().originalLetter == existing().originalLetter
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verifiedLetter',
+          'reviewComments',
+          'status',
+          'reviewedBy',
+          'verifiedAt',
+          'updatedAt'
+        ])
+        && existing().status == 'Pending'
+        && incoming().status == 'Verified'
+        && 'verifiedLetter' in incoming()
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().verifiedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
